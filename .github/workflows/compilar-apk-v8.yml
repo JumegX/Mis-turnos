@@ -1,0 +1,42 @@
+name: Compilar APK MisTurnos v8
+on:
+  push:
+    branches:
+      - build/misturnos-v8-apk-20261207
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Obtener proyecto
+        uses: actions/checkout@v4
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Instalar SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Copiar icono
+        run: |
+          mkdir -p app/src/main/res/drawable-nodpi
+          cp Icons/icon-192.png app/src/main/res/drawable-nodpi/icon.png
+      - name: Compilar APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Publicar APK instalable (depuración)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MisTurnos-v8-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
