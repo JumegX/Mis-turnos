@@ -1,11 +1,11 @@
 'use strict';
 
-// Mis Turnos v7 — valores de cómputo nocturno y feriados precargados, sin edición desde Configuración.
+// Mis Turnos v8 — valores de cómputo nocturno y feriados precargados, sin edición desde Configuración.
 const STORAGE_KEY = 'mis-turnos-data-v2';
 const UI_PREFS_KEY = 'mis-turnos-ui-v1';
 const WEEKDAYS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-const DEFAULT_COLORS = { franco: '#F7D7DE', descanso: '#DDE9EA', exit: '#FFF0C2', normal: '#DCEBFF', extra: '#FFE0BD', second: '#E8E0FB', profile: '#D8E4FF' };
+const DEFAULT_COLORS = { franco: '#F7D7DE', descanso: '#DDE9EA', exit: '#FFF0C2', normal: '#DCEBFF', extra: '#FFE0BD', second: '#E8E0FB', vacation: '#BFE8CC', profile: '#D8E4FF' };
 // Feriados nacionales 2026 y los feriados especiales aplicables en Provincia de Buenos Aires.
 // Los días no laborables se registran por separado y no se computan como feriados.
 const DEFAULT_HOLIDAYS_2026 = [
@@ -45,6 +45,7 @@ function emptyPlanner(name = 'Mi calendario') {
     colors: clone(DEFAULT_COLORS),
     fixedRules: Array.from({ length: 7 }, () => ({ type: 'none' })),
     manualEntries: {},
+    vacations: [],
     dayNotes: {}
   };
 }
@@ -61,6 +62,7 @@ function normalizePlanner(input, fallbackName = 'Mi calendario') {
     colors: { ...base.colors, ...(p.colors || {}) },
     fixedRules: Array.isArray(p.fixedRules) && p.fixedRules.length === 7 ? p.fixedRules : base.fixedRules,
     manualEntries: p.manualEntries && typeof p.manualEntries === 'object' ? p.manualEntries : {},
+    vacations: Array.isArray(p.vacations) ? p.vacations.filter((v) => v && /^\d{4}-\d{2}-\d{2}$/.test(v.startDate || '') && /^\d{4}-\d{2}-\d{2}$/.test(v.endDate || '') && v.startDate <= v.endDate).map((v) => ({ id: v.id || uid('vacation'), startDate: v.startDate, endDate: v.endDate, note: String(v.note || '').slice(0,120) })) : [],
     dayNotes: p.dayNotes && typeof p.dayNotes === 'object' ? p.dayNotes : {}
   };
 }
@@ -102,6 +104,7 @@ let selectedDate = isoDate(new Date());
 let toastTimer = null;
 let installPrompt = null;
 let dialogEditingDate = null;
+let vacationEditingId = null;
 function loadUiPreferences() {
   try {
     const saved = JSON.parse(safeStorageGet(UI_PREFS_KEY) || '{}');
@@ -171,6 +174,7 @@ function monthHourMetrics(month) {
         const minute=new Date(start.getTime()+offset*60000), dayISO=isoDate(minute);
         if(dayISO<first||dayISO>last) continue;
         const dayInfo=getDisplayInfo(dayISO), holiday=getHoliday(dayISO,dayInfo.source);
+        if (dayInfo.event?.type === 'vacation') continue; // Las horas de una jornada anterior no se computan dentro de las vacaciones.
         metrics.total++;
         if(isNightMinute(minute,source.settings?.hourRules||DEFAULT_HOUR_RULES)) metrics.night++;
         if(holiday?.type==='feriado') metrics.holiday++;
@@ -239,10 +243,47 @@ function fixedMap(startISO, endISO) {
   }
   return map;
 }
+function vacationAt(dateISO, excludeId = '') {
+  return (data.vacations || []).find((v) => v.id !== excludeId && v.startDate <= dateISO && v.endDate >= dateISO) || null;
+}
+function vacationEvent(vacation) {
+  return { type:'vacation', startDate:vacation.startDate, endDate:vacation.endDate, note:vacation.note || '' };
+}
+function validISODate(dateISO) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(dateISO || '') && isoDate(dateFromISO(dateISO)) === dateISO;
+}
+function nextWorkAfter(endISO, received = null, excludeId = '') {
+  if (!validISODate(endISO)) return null;
+  const start = addDays(endISO, 1);
+  const end = received ? received.endDate : addDays(endISO, 450);
+  if (!end || start > end) return null;
+  const generated = received ? null : data.mode === 'rotation' ? rotationMap(end) : fixedMap(start, end);
+  for (let dateISO = start; dateISO <= end; dateISO = addDays(dateISO, 1)) {
+    if (!received && vacationAt(dateISO, excludeId)) continue;
+    const event = received ? received.entries?.[dateISO] :
+      Object.prototype.hasOwnProperty.call(data.manualEntries, dateISO) ? data.manualEntries[dateISO] : generated.get(dateISO);
+    const source = received ? { shifts:received.shifts || [] } : data;
+    const segments = eventSegments(event, source);
+    if (!segments.length) continue;
+    const named = event?.type === 'shift' ? shiftById(event.shiftId, source)?.name : '';
+    return { date:dateISO, shift:named || (segments.length > 1 ? 'Jornada con varios tramos' : 'Jornada de trabajo'),
+      schedule:segments.map((s) => `${s.start}–${s.end}`).join(' · ') };
+  }
+  return null;
+}
+function vacationReturnDescription(endISO, received = null, excludeId = '') {
+  const following = addDays(endISO, 1);
+  const work = nextWorkAfter(endISO, received, excludeId);
+  if (!work) return `Licencia hasta el ${formatLongDate(endISO)} (inclusive). Aún no se puede calcular la próxima jornada: revisá los turnos configurados${received ? ' o el período de vigencia del perfil recibido' : ' y el franco de referencia'}.`;
+  const rest = work.date === following ? '' : ` Entre el final de las vacaciones y la reincorporación hay días sin jornada asignada.`;
+  return `Las vacaciones terminan el ${formatLongDate(endISO)}. Reincorporación: ${formatLongDate(work.date)} · ${work.shift} · ${work.schedule}.${rest}`;
+}
 function getBaseEvent(dateISO) {
   let generated = null;
   if (data.mode === 'rotation') generated = rotationMap(dateISO).get(dateISO) || null;
   if (data.mode === 'fixed') generated = fixedMap(addDays(dateISO, -1), dateISO).get(dateISO) || null;
+  const vacation = vacationAt(dateISO);
+  if (vacation) return vacationEvent(vacation);
   return Object.prototype.hasOwnProperty.call(data.manualEntries, dateISO) ? data.manualEntries[dateISO] : generated;
 }
 function activeReceivedProfile() { return appState.receivedProfiles.find((p) => p.id === appState.activeReceivedProfileId && p.enabled !== false) || null; }
@@ -255,6 +296,7 @@ function getDisplayInfo(dateISO) {
 }
 function eventTitle(event, source = data) {
   if (!event) return '';
+  if (event.type === 'vacation') return 'VACACIONES';
   if (event.type === 'franco') return 'FRANCO';
   if (event.type === 'descanso') return 'DESCANSO';
   if (event.type === 'exit') return event.note || `Salida ${shiftById(event.shiftId, source)?.end || 'del turno'}`;
@@ -269,6 +311,7 @@ function eventTitle(event, source = data) {
 }
 function eventName(event, source = data) {
   if (!event) return 'No hay actividad asignada para este día.';
+  if (event.type === 'vacation') return `Vacaciones del ${formatLongDate(event.startDate)} al ${formatLongDate(event.endDate)} (inclusive).`;
   if (event.type === 'franco') return 'Día franco.';
   if (event.type === 'descanso') return 'Día de descanso.';
   if (event.type === 'exit') return `${event.note || `Salida ${shiftById(event.shiftId, source)?.end || ''}`}. Este día no se considera franco.`;
@@ -285,6 +328,7 @@ function eventName(event, source = data) {
 function eventColor(event, source = data) {
   if (!event) return '';
   const colors = { ...DEFAULT_COLORS, ...(source.colors || {}) };
+  if (event.type === 'vacation') return colors.vacation;
   if (event.type === 'franco') return colors.franco;
   if (event.type === 'descanso') return colors.descanso;
   if (event.type === 'exit') return colors.exit;
@@ -308,7 +352,7 @@ function renderCalendar() {
   const first = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), 1, 12);
   const offset = (first.getDay() + 6) % 7; const gridStart = new Date(first); gridStart.setDate(first.getDate() - offset);
   const cells = []; for (let i = 0; i < 42; i += 1) { const d = new Date(gridStart); d.setDate(gridStart.getDate() + i); cells.push(isoDate(d)); }
-  const today = isoDate(new Date()); const counts = { shift: 0, work: 0, franco: 0, descanso: 0, extra: 0 };
+  const today = isoDate(new Date()); const counts = { shift: 0, work: 0, franco: 0, descanso: 0, vacation: 0, extra: 0 };
   const grid = $('#calendarGrid'); grid.innerHTML = '';
   cells.forEach((dateISO) => {
     const info = getDisplayInfo(dateISO); const event = info.event; const holiday=getHoliday(dateISO,info.source); const date = dateFromISO(dateISO);
@@ -341,6 +385,7 @@ function renderCalendar() {
   $('#monthSummary').innerHTML = `
     <div class="summary-item"><span>Jornadas</span><strong>${counts.shift}</strong></div>
     <div class="summary-item"><span>Francos</span><strong>${counts.franco}</strong></div>
+    <div class="summary-item"><span>Vacaciones</span><strong>${counts.vacation}</strong></div>
     <div class="summary-item"><span>Extras / dobles</span><strong>${counts.extra}</strong></div>`;
   const hours=monthHourMetrics(visibleMonth);
   $('#hoursSummary').innerHTML=`<div class="hours-summary-title">Cómputo de horas del mes <small>(según los horarios y feriados cargados)</small></div><div class="hours-summary-grid"><div class="hours-metric emphasis"><span>Horas nocturnas (21:00–05:00)</span><strong>${formatHours(hours.night)}</strong></div><div class="hours-metric"><span>Días feriados</span><strong>${hours.holidayDays.size}</strong></div><div class="hours-metric"><span>Horas trabajadas en feriados</span><strong>${formatHours(hours.holiday)}</strong></div><div class="hours-metric"><span>Días no laborables</span><strong>${hours.nonLaborableDays.size}</strong></div><div class="hours-metric"><span>Horas en días no laborables</span><strong>${formatHours(hours.nonLaborable)}</strong></div></div><p class="hours-summary-foot">Las horas nocturnas se cuentan por minuto dentro del período configurado (por defecto, de 21:00 a 05:00). Los días feriados se cuentan aunque no haya trabajo asignado; las horas de feriado incluyen únicamente el tiempo efectivamente trabajado. Los días no laborables se muestran por separado.</p>`;
@@ -402,7 +447,7 @@ function renderLegend() {
     ...data.shifts.map((s) => ({ label: `${s.name} (${s.start}–${s.end})`, color: s.color })),
     { label: 'Jornada', color: data.colors.normal }, { label: 'Horas extra', color: data.colors.extra },
     { label: 'Segundo turno', color: data.colors.second }, { label: 'Franco', color: data.colors.franco },
-    { label: 'Descanso', color: data.colors.descanso }, { label: 'Salida', color: data.colors.exit }, { label:'Feriado',color:'#f4b7a8' }, { label:'Día no laborable',color:'#e4d9a8' }
+    { label: 'Descanso', color: data.colors.descanso }, { label: 'Vacaciones', color: data.colors.vacation }, { label: 'Salida', color: data.colors.exit }, { label:'Feriado',color:'#f4b7a8' }, { label:'Día no laborable',color:'#e4d9a8' }
   ];
   $('#calendarLegend').innerHTML = entries.map((item) => `<span class="legend-item"><i class="legend-dot" style="background:${safeText(item.color)}"></i>${safeText(item.label)}</span>`).join('');
 }
@@ -415,13 +460,19 @@ function renderSelectedDay() {
   if (info.received && selectedDate === info.received.effectiveDate) description = `Perfil ${info.received.name} en vigencia. ${description}`;
   if (event?.note && !['Franco de referencia','Descanso previo al franco'].includes(event.note)) description += ` Aclaración: ${event.note}.`;
   if (info.received?.notes?.[selectedDate]) description += ` Observación del perfil: ${info.received.notes[selectedDate]}.`;
-  if (Object.prototype.hasOwnProperty.call(data.manualEntries, selectedDate)) description += ' (Carga manual)';
+  if (Object.prototype.hasOwnProperty.call(data.manualEntries, selectedDate) && event?.type !== 'vacation') description += ' (Jornada modificada)';
   $('#selectedDescription').textContent = description;
   $('#dayNote').value = data.dayNotes?.[selectedDate] || '';
   const received = Boolean(info.received);
-  $('#manageDayButton').textContent = event ? 'Modificar asignación' : 'Agregar asignación';
-  $('#manageDayButton').disabled = received;
-  $('#manageDayButton').title = received ? 'Este turno fue recibido de otro perfil. Podés agregar una observación local.' : '';
+  $('#manageDayButton').textContent = '✎ Modificar jornada';
+  $('#manageDayButton').disabled = received || event?.type === 'vacation';
+  $('#manageDayButton').title = received ? 'Este turno fue recibido de otro perfil. Podés agregar una observación local.' : event?.type === 'vacation' ? 'Para cambiar las fechas, usá el botón Vacaciones.' : '';
+  $('#vacationButton').disabled = received;
+  $('#vacationButton').textContent = event?.type === 'vacation' && !received ? '☀ Editar vacaciones' : '☀ Vacaciones';
+  $('#vacationButton').title = received ? 'Este perfil recibido es de solo lectura.' : '';
+  const vacationDayInfo = $('#vacationDayInfo');
+  vacationDayInfo.classList.toggle('hidden', event?.type !== 'vacation');
+  vacationDayInfo.textContent = event?.type === 'vacation' ? vacationReturnDescription(event.endDate, info.received) : '';
   $('#receivedDayHint').textContent = received ? `Asignación de ${info.received.name}. Para modificarla, hacé el cambio en el perfil que la generó y compartí una actualización.` : '';
 }
 function renderSettings() {
@@ -477,7 +528,7 @@ function deleteShift(id) {
   saveData(); renderSettings(); renderCalendar(); showToast('Turno eliminado.');
 }
 function renderSpecialColors() {
-  const labels = { franco:'Franco', descanso:'Descanso', exit:'Salida', normal:'Jornada', extra:'Horas extra', second:'Segundo turno', profile:'Inicio de perfil' };
+  const labels = { franco:'Franco', descanso:'Descanso', vacation:'Vacaciones', exit:'Salida', normal:'Jornada', extra:'Horas extra', second:'Segundo turno', profile:'Inicio de perfil' };
   $('#specialColors').innerHTML = Object.entries(labels).map(([k,v]) => `<label class="color-setting"><span>${v}</span><input type="color" data-special-color="${k}" value="${safeText(data.colors[k])}"></label>`).join('');
   $$('[data-special-color]').forEach((input) => input.addEventListener('input', () => { data.colors[input.dataset.specialColor]=input.value; saveData(); renderCalendar(); }));
 }
@@ -503,25 +554,21 @@ function setView(viewId) {
 function refreshAll() { saveData(); renderSettings(); renderCalendar(); }
 
 function renderSegmentRow(segment = { start:'08:00', end:'14:00', kind:'normal' }) {
-  const duration = durationHours(segment.start, segment.end);
-  const durationValue = [4,6,8,12].includes(duration) ? String(duration) : 'custom';
   const row = document.createElement('div'); row.className='segment-row';
   row.innerHTML = `
     <label class="field"><span>Tipo de tramo</span><select data-seg-kind><option value="normal">Jornada</option><option value="extra">Horas extra</option><option value="second">Segundo turno</option></select></label>
-    <label class="field"><span>Duración</span><select data-seg-duration><option value="4">4 horas</option><option value="6">6 horas</option><option value="8">8 horas</option><option value="12">12 horas</option><option value="custom">Personalizada</option></select></label>
     <label class="field"><span>Desde</span><input data-seg-start type="time" value="${safeText(segment.start)}" required></label>
     <label class="field"><span>Hasta</span><input data-seg-end type="time" value="${safeText(segment.end)}" required></label>
-    <button type="button" class="mini-button delete-shift segment-remove" title="Quitar tramo">×</button>`;
+    <span class="segment-duration" aria-live="polite">Duración calculada automáticamente</span>
+    <button type="button" class="mini-button delete-shift segment-remove" title="Quitar tramo" aria-label="Quitar tramo">×</button>`;
   row.querySelector('[data-seg-kind]').value = segment.kind || 'normal';
-  row.querySelector('[data-seg-duration]').value = durationValue;
-  row.querySelector('[data-seg-duration]').addEventListener('change', () => {
-    const val=row.querySelector('[data-seg-duration]').value; if(val==='custom')return;
-    const start=row.querySelector('[data-seg-start]').value || '08:00';
-    row.querySelector('[data-seg-end]').value=minutesToTime(timeMinutes(start)+Number(val)*60);
-  });
-  row.querySelector('[data-seg-start]').addEventListener('change', () => {
-    const val=row.querySelector('[data-seg-duration]').value; if(val!=='custom') row.querySelector('[data-seg-end]').value=minutesToTime(timeMinutes(row.querySelector('[data-seg-start]').value)+Number(val)*60);
-  });
+  function renderDuration() {
+    const start = row.querySelector('[data-seg-start]').value, end = row.querySelector('[data-seg-end]').value;
+    const dur = start && end ? Math.round(durationHours(start,end) * 60) : 0;
+    row.querySelector('.segment-duration').textContent = dur ? `Duración: ${formatHours(dur)} (calculada automáticamente)` : 'Completá el horario';
+  }
+  row.querySelectorAll('[data-seg-start],[data-seg-end]').forEach((el) => el.addEventListener('input', renderDuration));
+  renderDuration();
   row.querySelector('.segment-remove').addEventListener('click',()=>{if($('#segmentsContainer').children.length>1)row.remove();});
   return row;
 }
@@ -529,7 +576,8 @@ function fillSegmentEditor(segments) { const box=$('#segmentsContainer'); box.in
 function updateEventTypeFields() { $('#eventShiftFields').classList.toggle('hidden',$('#eventType').value!=='work'); }
 function openEventDialog(dateISO=selectedDate) {
   dialogEditingDate=dateISO; const info=getDisplayInfo(dateISO); const current=info.event; const isManual=Object.prototype.hasOwnProperty.call(data.manualEntries,dateISO);
-  $('#dialogTitle').textContent=current?'Modificar asignación':'Agregar asignación';
+  if (current?.type === 'vacation') { openVacationDialog(dateISO); return; }
+  $('#dialogTitle').textContent='Modificar jornada';
   $('#eventDate').value=dateISO; $('#eventNote').value=isManual?(current?.note||''):'';
   const type=current?.type==='shift'?'work':current?.type||'work'; $('#eventType').value=['work','franco','descanso','exit'].includes(type)?type:'work';
   let segments=[];
@@ -543,6 +591,7 @@ function openEventDialog(dateISO=selectedDate) {
 function closeEventDialog(){ $('#eventDialog').close(); }
 function submitEvent(event) {
   event.preventDefault(); const dateISO=$('#eventDate').value; if(!dateISO){showToast('Elegí una fecha.');return;}
+  if (vacationAt(dateISO)) { showToast('Ese día está de vacaciones. Editá el período desde Vacaciones.'); return; }
   const type=$('#eventType').value; const entry={type,note:$('#eventNote').value.trim()};
   if(type==='work') {
     entry.segments=$$('#segmentsContainer .segment-row').map((row)=>({start:row.querySelector('[data-seg-start]').value,end:row.querySelector('[data-seg-end]').value,kind:row.querySelector('[data-seg-kind]').value}));
@@ -557,11 +606,53 @@ function submitEvent(event) {
     if(timeMinutes(last.end)<=timeMinutes(last.start))data.manualEntries[next]={type:'exit',note:`Salida ${last.end}`,autoGeneratedFrom:dateISO};
   }
   selectedDate=dateISO; const d=dateFromISO(dateISO); visibleMonth=new Date(d.getFullYear(),d.getMonth(),1);
-  closeEventDialog(); saveData(); renderCalendar(); showToast('Asignación guardada.');
+  closeEventDialog(); saveData(); renderCalendar(); showToast('Jornada guardada.');
 }
 function deleteManualEntry() {
   const dateISO=$('#eventDate').value; delete data.manualEntries[dateISO]; const next=addDays(dateISO,1); if(data.manualEntries[next]?.autoGeneratedFrom===dateISO)delete data.manualEntries[next];
-  closeEventDialog(); saveData(); renderCalendar(); showToast('Se quitó la asignación manual.');
+  closeEventDialog(); saveData(); renderCalendar(); showToast('Se restableció la jornada de la planificación.');
+}
+function openVacationDialog(dateISO = selectedDate) {
+  const info = getDisplayInfo(dateISO);
+  if (info.received) { showToast('Este perfil recibido es de solo lectura.'); return; }
+  const existing = vacationAt(dateISO);
+  vacationEditingId = existing?.id || null;
+  $('#vacationTitle').textContent = existing ? 'Editar vacaciones' : 'Programar vacaciones';
+  $('#vacationFrom').value = existing?.startDate || dateISO;
+  $('#vacationTo').value = existing?.endDate || dateISO;
+  $('#vacationNote').value = existing?.note || '';
+  $('#deleteVacationButton').hidden = !existing;
+  updateVacationPreview();
+  $('#vacationDialog').showModal();
+}
+function closeVacationDialog() { $('#vacationDialog').close(); vacationEditingId = null; }
+function updateVacationPreview() {
+  const start = $('#vacationFrom').value, end = $('#vacationTo').value, preview = $('#vacationReturnPreview');
+  if (!validISODate(start) || !validISODate(end)) { preview.textContent = 'Elegí las fechas de inicio y finalización.'; return; }
+  if (start > end) { preview.textContent = 'La fecha de finalización no puede ser anterior a la de inicio.'; return; }
+  const conflict = (data.vacations || []).some((v) => v.id !== vacationEditingId && v.startDate <= end && v.endDate >= start);
+  if (conflict) { preview.textContent = 'Este período se superpone con otras vacaciones. Modificá las fechas.'; return; }
+  preview.textContent = vacationReturnDescription(end, null, vacationEditingId);
+}
+function saveVacation(event) {
+  event.preventDefault();
+  const startDate = $('#vacationFrom').value, endDate = $('#vacationTo').value;
+  if (!validISODate(startDate) || !validISODate(endDate) || startDate > endDate) { showToast('Revisá las fechas de las vacaciones.'); return; }
+  if ((data.vacations || []).some((v) => v.id !== vacationEditingId && v.startDate <= endDate && v.endDate >= startDate)) { showToast('Las vacaciones se superponen con otro período.'); return; }
+  const value = {id: vacationEditingId || uid('vacation'), startDate, endDate, note:$('#vacationNote').value.trim()};
+  if (!Array.isArray(data.vacations)) data.vacations = [];
+  const index = data.vacations.findIndex((v) => v.id === value.id);
+  if (index >= 0) data.vacations[index] = value; else data.vacations.push(value);
+  data.vacations.sort((a,b) => a.startDate.localeCompare(b.startDate));
+  selectedDate = startDate;
+  const when = dateFromISO(startDate); visibleMonth = new Date(when.getFullYear(),when.getMonth(),1);
+  closeVacationDialog(); saveData(); renderCalendar(); showToast('Vacaciones guardadas.');
+}
+function deleteVacation() {
+  if (!vacationEditingId) return;
+  if (!confirm('¿Eliminar este período de vacaciones? Se recuperarán los turnos de la planificación.')) return;
+  data.vacations = (data.vacations || []).filter((v) => v.id !== vacationEditingId);
+  closeVacationDialog(); saveData(); renderCalendar(); showToast('Vacaciones eliminadas.');
 }
 function saveDayNote() {
   const value=$('#dayNote').value.trim(); if(value)data.dayNotes[selectedDate]=value; else delete data.dayNotes[selectedDate];
@@ -629,6 +720,9 @@ function buildSharePackage() {
   if(data.mode==='rotation')rotationMap(end).forEach((event,date)=>map.set(date,event));
   if(data.mode==='fixed')fixedMap(addDays(effective,-1),end).forEach((event,date)=>map.set(date,event));
   for(const [date,event] of Object.entries(data.manualEntries))if(date>=effective&&date<=end)map.set(date,event);
+  for (const vacation of data.vacations || []) {
+    for (let date = vacation.startDate > effective ? vacation.startDate : effective; date <= vacation.endDate && date <= end; date = addDays(date,1)) map.set(date, vacationEvent(vacation));
+  }
   const entries={}; const notes={};
   for(let date=effective;date<=end;date=addDays(date,1)) { entries[date]=cloneEntry(map.get(date)||null); if(data.dayNotes[date])notes[date]=data.dayNotes[date]; }
   return {kind:'mis-turnos-profile',version:1,id:uid('shared'),name:employee,employeeName:employee,effectiveDate:effective,startDate:effective,endDate:end,entries,notes,shifts:clone(data.shifts),colors:clone(data.colors),holidays:clone(data.holidays),settings:clone(data.settings),createdAt:new Date().toISOString(),senderProfile:activeProfile.name};
@@ -665,6 +759,12 @@ $('#largeInterfaceToggle').addEventListener('click',()=>{uiPreferences.largeInte
 
 $('#todayButton').addEventListener('click',()=>{const d=new Date();visibleMonth=new Date(d.getFullYear(),d.getMonth(),1);selectedDate=isoDate(d);renderCalendar();});
 $('#manageDayButton').addEventListener('click',()=>openEventDialog(selectedDate));
+$('#vacationButton').addEventListener('click',()=>openVacationDialog(selectedDate));
+$('#vacationForm').addEventListener('submit',saveVacation);
+['vacationFrom','vacationTo'].forEach((id)=>$('#'+id).addEventListener('change',updateVacationPreview));
+$('#closeVacationDialog').addEventListener('click',closeVacationDialog);
+$('#cancelVacationDialog').addEventListener('click',closeVacationDialog);
+$('#deleteVacationButton').addEventListener('click',deleteVacation);
 $('#closeDialog').addEventListener('click',closeEventDialog);$('#cancelDialog').addEventListener('click',closeEventDialog);
 $('#eventForm').addEventListener('submit',submitEvent);$('#eventType').addEventListener('change',updateEventTypeFields);
 $('#addSegmentButton').addEventListener('click',()=>$('#segmentsContainer').appendChild(renderSegmentRow({start:'14:00',end:'18:00',kind:'extra'})));

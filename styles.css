@@ -149,3 +149,19 @@ body.dark-mode .donation-button{color:#dce2ff;border-color:#53618e}
  body.large-interface .app-frame{padding-left:9px;padding-right:9px}
 }
 @media(max-width:380px){.calendar-bottom-nav button{font-size:9px;padding:8px 4px}.list-holiday-chip{display:none}}
+
+/* Mis Turnos v8 — vacaciones y modificación de jornada. */
+.selected-panel-detail .selected-actions{display:flex;flex-direction:column;align-items:stretch;max-width:260px;gap:8px}
+.selected-panel-detail .selected-actions button{width:100%}
+.vacation-action{border-color:#91c7a9;color:#276c47;background:#eef9f0}
+.vacation-day-info{font-size:12px;line-height:1.55;margin:0;padding:12px 14px;border-radius:11px;background:#edf8f1;color:#245b40;border:1px solid #badac5;width:100%}
+.vacation-date-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.vacation-return{border:1px solid #bbdec5;background:#eef9f1;color:#225e3c;border-radius:12px;padding:13px;font-size:12px;line-height:1.55;font-weight:650;margin-top:4px}
+.vacation-dialog .helper{font-size:12px;line-height:1.5;margin:5px 0 15px}
+.segment-duration{align-self:center;grid-column:1 / -1;font-size:11px;color:var(--muted);font-weight:700}
+.summary-strip{grid-template-columns:repeat(4,minmax(0,1fr))}
+body.dark-mode .vacation-action{border-color:#40785b;background:#183d2d;color:#bcf0cf}
+body.dark-mode .vacation-day-info,body.dark-mode .vacation-return{border-color:#38664d;background:#1a382d;color:#c3f0d3}
+@media(max-width:700px){.summary-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.selected-panel-detail .selected-actions{max-width:none;width:100%}.vacation-date-fields{grid-template-columns:1fr}}
+
+.selected-actions button:disabled{opacity:.48;cursor:not-allowed;box-shadow:none}

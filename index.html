@@ -78,8 +78,10 @@
             <p id="receivedDayHint" class="profile-hint"></p>
           </div>
           <div class="selected-actions">
-            <button class="primary-button" id="manageDayButton" type="button">＋ Agregar asignación</button>
+            <button class="primary-button" id="manageDayButton" type="button">✎ Modificar jornada</button>
+            <button class="soft-button vacation-action" id="vacationButton" type="button">☀ Vacaciones</button>
           </div>
+          <p id="vacationDayInfo" class="vacation-day-info hidden" aria-live="polite"></p>
           <div class="day-note-editor">
             <label class="field"><span>Detalle / observaciones del día</span><textarea id="dayNote" rows="3" maxlength="1200" placeholder="Podés escribir novedades, lugar de trabajo, instrucciones, cambios, recordatorios, etc."></textarea></label>
             <button class="soft-button" id="saveDayNoteButton" type="button">Guardar detalle</button>
@@ -216,7 +218,7 @@
     </main>
 
     <footer class="app-footer app-footer-expanded">
-      <div class="footer-branding"><strong>Mis Turnos · Versión 6.0</strong><span>Calendario personal y control de jornadas</span></div>
+      <div class="footer-branding"><strong>Mis Turnos · Versión 8.0</strong><span>Calendario personal y control de jornadas</span></div>
       <div class="footer-credit"><span>Desarrollado por Carlos Quinteros, con asistencia de ChatGPT.</span><span>Aplicación gratuita. Las donaciones son voluntarias y se agradecen como reconocimiento al trabajo de desarrollo.</span></div>
       <a class="soft-button donation-button" id="donationButton" href="https://cafecito.app/jumeg" target="_blank" rel="noopener noreferrer">♡ Invitar un Cafecito</a>
     </footer>
@@ -224,17 +226,31 @@
 
   <dialog id="eventDialog" class="event-dialog">
     <form id="eventForm" method="dialog">
-      <div class="dialog-header"><div><p class="eyebrow">PLANIFICACIÓN DEL DÍA</p><h2 id="dialogTitle">Agregar asignación</h2></div><button class="icon-button close-dialog" id="closeDialog" type="button" aria-label="Cerrar">×</button></div>
+      <div class="dialog-header"><div><p class="eyebrow">PLANIFICACIÓN DEL DÍA</p><h2 id="dialogTitle">Modificar jornada</h2></div><button class="icon-button close-dialog" id="closeDialog" type="button" aria-label="Cerrar">×</button></div>
       <label class="field"><span>Fecha</span><input id="eventDate" type="date" required></label>
-      <label class="field"><span>Tipo de asignación</span><select id="eventType"><option value="work">Jornada de trabajo</option><option value="franco">Franco</option><option value="descanso">Descanso</option><option value="exit">Salida de turno nocturno</option></select></label>
+      <label class="field"><span>Tipo de jornada</span><select id="eventType"><option value="work">Jornada de trabajo</option><option value="franco">Franco</option><option value="descanso">Descanso</option><option value="exit">Salida de turno nocturno</option></select></label>
       <div id="eventShiftFields" class="event-shift-fields">
-        <div class="segment-heading"><strong>Tramos de trabajo</strong><small>Podés agregar horas extra o un segundo turno en el mismo día.</small></div>
+        <div class="segment-heading"><strong>Tramos de trabajo</strong><small>Las horas se calculan automáticamente según Desde y Hasta. También podés agregar horas extra o un segundo turno.</small></div>
         <div id="segmentsContainer" class="segments-container"></div>
         <button class="soft-button add-segment-button" id="addSegmentButton" type="button">＋ Agregar horas extra / segundo turno</button>
         <label class="checkbox-field" hidden><input type="checkbox" id="autoExit" checked><span>Registrar siempre la salida al día siguiente cuando el último tramo cruza la medianoche.</span></label>
       </div>
       <label class="field"><span>Aclaración breve (opcional)</span><input id="eventNote" type="text" maxlength="120" placeholder="Ej. Reemplazo, guardia, cobertura"></label>
-      <div class="dialog-actions"><button class="text-button danger-text" id="deleteManualButton" type="button" hidden>Quitar asignación</button><span class="dialog-spacer"></span><button class="soft-button" id="cancelDialog" type="button">Cancelar</button><button class="primary-button" type="submit">Guardar</button></div>
+      <div class="dialog-actions"><button class="text-button danger-text" id="deleteManualButton" type="button" hidden>Restablecer jornada</button><span class="dialog-spacer"></span><button class="soft-button" id="cancelDialog" type="button">Cancelar</button><button class="primary-button" type="submit">Guardar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="vacationDialog" class="event-dialog vacation-dialog" aria-labelledby="vacationTitle">
+    <form id="vacationForm">
+      <div class="dialog-header"><div><p class="eyebrow">LICENCIAS PROGRAMADAS</p><h2 id="vacationTitle">Vacaciones</h2></div><button class="icon-button close-dialog" id="closeVacationDialog" type="button" aria-label="Cerrar">×</button></div>
+      <p class="helper">Seleccioná el primer y último día de vacaciones, ambos inclusive. La rotación continúa normalmente y se retoma el turno que corresponda.</p>
+      <div class="vacation-date-fields">
+        <label class="field"><span>Desde</span><input id="vacationFrom" type="date" required></label>
+        <label class="field"><span>Hasta (inclusive)</span><input id="vacationTo" type="date" required></label>
+      </div>
+      <label class="field"><span>Aclaración (opcional)</span><input id="vacationNote" maxlength="120" placeholder="Ej. Vacaciones anuales"></label>
+      <div class="vacation-return" id="vacationReturnPreview" role="status" aria-live="polite">Elegí las fechas para consultar tu reincorporación.</div>
+      <div class="dialog-actions"><button class="text-button danger-text" id="deleteVacationButton" type="button" hidden>Eliminar vacaciones</button><span class="dialog-spacer"></span><button class="soft-button" id="cancelVacationDialog" type="button">Cancelar</button><button class="primary-button" type="submit">Guardar vacaciones</button></div>
     </form>
   </dialog>
 
