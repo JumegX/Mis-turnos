@@ -39,7 +39,7 @@ function emptyPlanner(name = 'Mi calendario') {
   return {
     name,
     mode: 'rotation',
-    settings: { anchorFranco: '', firstShiftId: '', rotationDirection: 'forward', workDays: 5, restDays: 0, hourRules: clone(DEFAULT_HOUR_RULES) },
+    settings: { anchorFranco: '', firstShiftId: '', rotationDirection: 'forward', rotationPattern: 'legacy', fixedFrancoWeekday: 0, weeklyFullFranco: false, workDays: 5, restDays: 0, hourRules: clone(DEFAULT_HOUR_RULES) },
     shifts: [],
     holidays: clone(DEFAULT_HOLIDAYS_2026),
     colors: clone(DEFAULT_COLORS),
@@ -56,7 +56,10 @@ function normalizePlanner(input, fallbackName = 'Mi calendario') {
     ...base, ...p,
     name: String(p.name || fallbackName),
     mode: p.mode === 'fixed' ? 'fixed' : 'rotation',
-    settings: { ...base.settings, ...(p.settings || {}), rotationDirection: p.settings?.rotationDirection === 'reverse' ? 'reverse' : 'forward', hourRules: normalizeHourRules(p.settings?.hourRules) },
+    settings: { ...base.settings, ...(p.settings || {}), rotationDirection: p.settings?.rotationDirection === 'reverse' ? 'reverse' : 'forward', rotationPattern: p.settings?.rotationPattern === 'weekly' ? 'weekly' : 'legacy',
+      fixedFrancoWeekday: /^[0-6]$/.test(String(p.settings?.fixedFrancoWeekday)) ? Number(p.settings.fixedFrancoWeekday) : 0,
+      weeklyFullFranco: p.settings?.weeklyFullFranco === true,
+      hourRules: normalizeHourRules(p.settings?.hourRules) },
     shifts: Array.isArray(p.shifts) ? p.shifts : [],
     holidays: Array.isArray(p.holidays) ? p.holidays : clone(DEFAULT_HOLIDAYS_2026),
     colors: { ...base.colors, ...(p.colors || {}) },
@@ -168,7 +171,7 @@ function monthHourMetrics(month) {
     const info=getDisplayInfo(dateISO), event=info.event, source=info.source;
     for(const seg of eventSegments(event,source)) {
       if(!seg.start||!seg.end) continue;
-      const start=new Date(dateFromISO(dateISO)); start.setHours(Math.floor(timeMinutes(seg.start)/60),timeMinutes(seg.start)%60,0,0);
+      const start=new Date(dateFromISO(dateISO)); start.setHours(Math.floor(segmentStart(seg)/60),segmentStart(seg)%60,0,0);
       const duration=Math.max(0,Math.round(durationHours(seg.start,seg.end)*60));
       for(let offset=0;offset<duration;offset++) {
         const minute=new Date(start.getTime()+offset*60000), dayISO=isoDate(minute);
@@ -199,7 +202,35 @@ function saveData() {
 function cloneEntry(event) { return event ? clone(event) : null; }
 function eventForShift(shift) { return shift ? { type: 'shift', shiftId: shift.id, note: '' } : null; }
 
+// Midnight is the start of the next date, but a shift ending then has no work on that date.
+function hasWorkAfterMidnight(shift) {
+  return isOvernight(shift) && timeMinutes(shift.end) > 0;
+}
+function weeklyRotationMap(endISO) {
+  const map = new Map();
+  const {anchorFranco, firstShiftId, rotationDirection, fixedFrancoWeekday, weeklyFullFranco} = data.settings;
+  if (!validISODate(anchorFranco) || !data.shifts.length) return map;
+  const delta = (fixedFrancoWeekday - dateFromISO(anchorFranco).getDay() + 7) % 7;
+  const firstFranco = addDays(anchorFranco, delta);
+  if (endISO < firstFranco) return map;
+  map.set(firstFranco, {type:'franco', note:'Franco fijo de referencia'});
+  let shiftIndex = Math.max(0, data.shifts.findIndex((shift) => shift.id === firstShiftId));
+  const direction = rotationDirection === 'reverse' ? -1 : 1;
+  for (let block = 0, start = addDays(firstFranco, 1); start <= endISO && block < 5000; block++, start = addDays(start, 7)) {
+    const shift = data.shifts[shiftIndex];
+    const overnight = hasWorkAfterMidnight(shift);
+    const startDays = weeklyFullFranco && overnight ? 5 : 6;
+    for (let day = 0; day < startDays; day++) {
+      map.set(addDays(start, day), eventForShift(shift));
+    }
+    if (weeklyFullFranco && overnight) map.set(addDays(start, 5), {type:'exit', shiftId:shift.id, note:`Salida ${shift.end}`});
+    map.set(addDays(start, 6), {type:'franco', note:'Franco fijo'});
+    shiftIndex = (shiftIndex + direction + data.shifts.length) % data.shifts.length;
+  }
+  return map;
+}
 function rotationMap(endISO) {
+  if (data.settings.rotationPattern === 'weekly') return weeklyRotationMap(endISO);
   const map = new Map();
   const anchor = data.settings.anchorFranco;
   if (!anchor || endISO < anchor || !data.shifts.length) return map;
@@ -216,10 +247,10 @@ function rotationMap(endISO) {
     if (!shift) break;
     for (let i = 0; i < workDays; i += 1) {
       map.set(cursor, eventForShift(shift));
-      if (i === workDays - 1 && isOvernight(shift)) map.set(addDays(cursor, 1), { type: 'exit', shiftId: shift.id, note: `Salida ${shift.end}` });
+      if (i === workDays - 1 && hasWorkAfterMidnight(shift)) map.set(addDays(cursor, 1), { type: 'exit', shiftId: shift.id, note: `Salida ${shift.end}` });
       cursor = addDays(cursor, 1);
     }
-    if (isOvernight(shift)) cursor = addDays(cursor, 1); // la salida no es franco
+    if (hasWorkAfterMidnight(shift)) cursor = addDays(cursor, 1); // la salida no es franco
     for (let i = 0; i < restDays; i += 1) { map.set(cursor, { type: 'descanso', note: 'Descanso previo al franco' }); cursor = addDays(cursor, 1); }
     map.set(cursor, { type: 'franco' });
     cursor = addDays(cursor, 1);
@@ -236,7 +267,7 @@ function fixedMap(startISO, endISO) {
       if (shift) {
         map.set(cursor, eventForShift(shift));
         const next = addDays(cursor, 1); const nextRule = data.fixedRules[dateFromISO(next).getDay()] || { type: 'none' };
-        if (isOvernight(shift) && nextRule.type === 'none') map.set(next, { type: 'exit', shiftId: shift.id, note: `Salida ${shift.end}` });
+        if (hasWorkAfterMidnight(shift) && nextRule.type === 'none') map.set(next, { type: 'exit', shiftId: shift.id, note: `Salida ${shift.end}` });
       }
     } else if (['franco', 'descanso'].includes(rule.type)) map.set(cursor, { type: rule.type });
     cursor = addDays(cursor, 1);
@@ -267,7 +298,7 @@ function nextWorkAfter(endISO, received = null, excludeId = '') {
     if (!segments.length) continue;
     const named = event?.type === 'shift' ? shiftById(event.shiftId, source)?.name : '';
     return { date:dateISO, shift:named || (segments.length > 1 ? 'Jornada con varios tramos' : 'Jornada de trabajo'),
-      schedule:segments.map((s) => `${s.start}–${s.end}`).join(' · ') };
+      schedule:segments.map((s) => `${s.start}–${s.end}${s.dayOffset?' (día siguiente)':''}`).join(' · ') };
   }
   return null;
 }
@@ -284,7 +315,13 @@ function getBaseEvent(dateISO) {
   if (data.mode === 'fixed') generated = fixedMap(addDays(dateISO, -1), dateISO).get(dateISO) || null;
   const vacation = vacationAt(dateISO);
   if (vacation) return vacationEvent(vacation);
-  return Object.prototype.hasOwnProperty.call(data.manualEntries, dateISO) ? data.manualEntries[dateISO] : generated;
+  if (Object.prototype.hasOwnProperty.call(data.manualEntries,dateISO)) return data.manualEntries[dateISO];
+  const prior=data.manualEntries[addDays(dateISO,-1)];
+  const spill=prior?.type==='work' ? eventSegments(prior,data).filter(seg=>segmentStart(seg)<1440&&segmentEnd(seg)>1440) : [];
+  if (!generated && spill.length) return {type:'exit',note:`Salida ${spill.at(-1).end}`};
+  if (generated?.type==='exit' && prior && !spill.length) return null;
+  if (generated?.type==='exit' && spill.length) return {...generated,note:`Salida ${spill.at(-1).end}`};
+  return generated;
 }
 function activeReceivedProfile() { return appState.receivedProfiles.find((p) => p.id === appState.activeReceivedProfileId && p.enabled !== false) || null; }
 function getDisplayInfo(dateISO) {
@@ -318,8 +355,8 @@ function eventName(event, source = data) {
   if (event.type === 'shift') { const s = shiftById(event.shiftId, source); return s ? `${s.name}: ${s.start} a ${s.end}${isOvernight(s) ? ' (finaliza al día siguiente)' : ''}.` : 'Turno de trabajo.'; }
   if (event.type === 'work') {
     const parts = (event.segments || []).map((s, i) => {
-      const label = s.kind === 'extra' ? 'Horas extra' : s.kind === 'second' ? 'Segundo turno' : 'Jornada';
-      return `${label} ${i + 1}: ${s.start}–${s.end} (${durationHours(s.start, s.end)} h)`;
+      const label = s.kind === 'extra' ? 'Horas extra' : s.kind === 'second' ? 'Doble turno' : 'Jornada';
+      return `${label} ${i + 1}: ${s.start}–${s.end} (${formatHours(segmentEnd(s)-segmentStart(s))})${s.dayOffset?' desde el día siguiente':segmentEnd(s)>1440?' hasta el día siguiente':''}`;
     });
     return parts.join(' · ') || 'Jornada de trabajo.';
   }
@@ -364,7 +401,8 @@ function renderCalendar() {
     const cell = document.createElement('button'); cell.type = 'button'; cell.className = 'day-cell';
     if (!sameMonth(date, visibleMonth)) cell.classList.add('outside-month');
     if (dateISO === selectedDate) cell.classList.add('selected'); if (dateISO === today) cell.classList.add('today'); if(holiday) cell.classList.add(holiday.type==='feriado'?'holiday-day':'nonwork-day');
-    cell.setAttribute('aria-label', `${formatLongDate(dateISO)}. ${event ? eventName(event, info.source) : 'Sin turno cargado'}`);
+    const carried=continuationLabel(dateISO,info);
+    cell.setAttribute('aria-label', `${formatLongDate(dateISO)}. ${event ? eventName(event, info.source) : 'Sin turno cargado'}${carried?' '+carried:''}`);
     const number = document.createElement('span'); number.className = 'day-number'; number.textContent = String(date.getDate()); cell.appendChild(number);
     if (info.received && dateISO === info.received.effectiveDate) {
       const marker = document.createElement('span'); marker.className = 'profile-marker'; marker.textContent = `Perfil ${info.received.name} en vigencia`; cell.appendChild(marker);
@@ -375,6 +413,7 @@ function renderCalendar() {
       if (event.note && !['franco','descanso','Franco de referencia'].includes(event.note)) { const note = document.createElement('span'); note.className = 'event-note'; note.textContent = event.note; cell.appendChild(note); }
       cell.style.borderTop = `3px solid ${color}`;
     } else { const empty = document.createElement('span'); empty.className = 'empty-day'; empty.textContent = '—'; cell.appendChild(empty); }
+    if(carried){const n=document.createElement('span');n.className='event-note carry-note';n.textContent=carried;cell.appendChild(n);}
     if(holiday){const h=document.createElement('span');h.className=holiday.type==='feriado'?'holiday-chip':'nonwork-chip';h.textContent=holiday.type==='feriado'?'FERIADO':'NO LABORABLE';h.title=holiday.name;cell.appendChild(h);}
     if (data.dayNotes?.[dateISO]) { const dot = document.createElement('span'); dot.className = 'note-dot'; dot.textContent = 'Detalle'; cell.appendChild(dot); }
     cell.addEventListener('click', () => { selectedDate = dateISO; if (!sameMonth(date, visibleMonth)) visibleMonth = new Date(date.getFullYear(), date.getMonth(), 1); renderCalendar(); });
@@ -417,7 +456,7 @@ function renderMonthList() {
     title.textContent = event ? eventTitle(event, info.source) : 'Sin asignación';
     const detail = document.createElement('small');
     const note = event?.note && !['Franco de referencia','Descanso previo al franco'].includes(event.note) ? ` · ${event.note}` : '';
-    detail.textContent = `${event ? eventName(event, info.source) : 'No hay un turno cargado para este día.'}${note}${data.dayNotes?.[dateISO] ? ` · Observación: ${data.dayNotes[dateISO]}` : ''}`;
+    detail.textContent = `${event ? eventName(event, info.source) : 'No hay un turno cargado para este día.'}${note}${continuationLabel(dateISO,info)?' · '+continuationLabel(dateISO,info):''}${data.dayNotes?.[dateISO] ? ` · Observación: ${data.dayNotes[dateISO]}` : ''}`;
     copy.append(title, detail);
     item.append(dateBlock, copy);
     if (event) {
@@ -446,7 +485,7 @@ function renderLegend() {
   const entries = [
     ...data.shifts.map((s) => ({ label: `${s.name} (${s.start}–${s.end})`, color: s.color })),
     { label: 'Jornada', color: data.colors.normal }, { label: 'Horas extra', color: data.colors.extra },
-    { label: 'Segundo turno', color: data.colors.second }, { label: 'Franco', color: data.colors.franco },
+    { label: 'Doble turno', color: data.colors.second }, { label: 'Franco', color: data.colors.franco },
     { label: 'Descanso', color: data.colors.descanso }, { label: 'Vacaciones', color: data.colors.vacation }, { label: 'Salida', color: data.colors.exit }, { label:'Feriado',color:'#f4b7a8' }, { label:'Día no laborable',color:'#e4d9a8' }
   ];
   $('#calendarLegend').innerHTML = entries.map((item) => `<span class="legend-item"><i class="legend-dot" style="background:${safeText(item.color)}"></i>${safeText(item.label)}</span>`).join('');
@@ -455,6 +494,8 @@ function renderSelectedDay() {
   const info = getDisplayInfo(selectedDate); const event = info.event;
   $('#selectedDateTitle').textContent = formatLongDate(selectedDate);
   let description = eventName(event, info.source);
+  const carried=continuationLabel(selectedDate,info);
+  if(carried) description += ` ${carried}.`;
   const selectedHoliday=getHoliday(selectedDate,info.source);
   if(selectedHoliday) description += ` ${selectedHoliday.type==='feriado'?'Feriado':'Día no laborable'}: ${selectedHoliday.name}.`;
   if (info.received && selectedDate === info.received.effectiveDate) description = `Perfil ${info.received.name} en vigencia. ${description}`;
@@ -484,6 +525,15 @@ function renderSettings() {
   $('#firstShift').innerHTML = data.shifts.map((s) => `<option value="${safeText(s.id)}">${safeText(s.name)} (${safeText(s.start)}–${safeText(s.end)})</option>`).join('');
   $('#firstShift').value = data.settings.firstShiftId || '';
   $('#rotationDirection').value = data.settings.rotationDirection || 'forward';
+  const weekly = data.settings.rotationPattern === 'weekly';
+  $('#rotationPattern').value = weekly ? 'weekly' : 'legacy';
+  $('#fixedFrancoWeekday').value = String(data.settings.fixedFrancoWeekday);
+  $('#weeklyFullFranco').value = data.settings.weeklyFullFranco ? 'full' : 'allow-exit';
+  $('#weeklyControls').classList.toggle('hidden', !weekly);
+  $('#legacyWorkDays').classList.toggle('hidden', weekly);
+  $('#legacyRestDays').classList.toggle('hidden', weekly);
+  $('#legacyRotationHelp').classList.toggle('hidden', weekly);
+  $('#anchorFrancoLabel').textContent = weekly ? 'Fecha de referencia para el primer franco fijo' : 'Fecha del franco de referencia';
   $('#nightStart').value = data.settings.hourRules?.nightStart || DEFAULT_HOUR_RULES.nightStart;
   $('#nightEnd').value = data.settings.hourRules?.nightEnd || DEFAULT_HOUR_RULES.nightEnd;
   renderFixedRules(); renderShiftsEditor(); renderSpecialColors(); renderHolidayList();
@@ -528,7 +578,7 @@ function deleteShift(id) {
   saveData(); renderSettings(); renderCalendar(); showToast('Turno eliminado.');
 }
 function renderSpecialColors() {
-  const labels = { franco:'Franco', descanso:'Descanso', vacation:'Vacaciones', exit:'Salida', normal:'Jornada', extra:'Horas extra', second:'Segundo turno', profile:'Inicio de perfil' };
+  const labels = { franco:'Franco', descanso:'Descanso', vacation:'Vacaciones', exit:'Salida', normal:'Jornada', extra:'Horas extra', second:'Doble turno', profile:'Inicio de perfil' };
   $('#specialColors').innerHTML = Object.entries(labels).map(([k,v]) => `<label class="color-setting"><span>${v}</span><input type="color" data-special-color="${k}" value="${safeText(data.colors[k])}"></label>`).join('');
   $$('[data-special-color]').forEach((input) => input.addEventListener('input', () => { data.colors[input.dataset.specialColor]=input.value; saveData(); renderCalendar(); }));
 }
@@ -553,27 +603,120 @@ function setView(viewId) {
 }
 function refreshAll() { saveData(); renderSettings(); renderCalendar(); }
 
+
 function renderSegmentRow(segment = { start:'08:00', end:'14:00', kind:'normal' }) {
   const row = document.createElement('div'); row.className='segment-row';
+  row.priorSegment=segment;
   row.innerHTML = `
-    <label class="field"><span>Tipo de tramo</span><select data-seg-kind><option value="normal">Jornada</option><option value="extra">Horas extra</option><option value="second">Segundo turno</option></select></label>
-    <label class="field"><span>Desde</span><input data-seg-start type="time" value="${safeText(segment.start)}" required></label>
-    <label class="field"><span>Hasta</span><input data-seg-end type="time" value="${safeText(segment.end)}" required></label>
-    <span class="segment-duration" aria-live="polite">Duración calculada automáticamente</span>
+    <label class="field"><span>Tipo de tramo</span><select data-seg-kind><option value="normal">Jornada</option><option value="extra">Horas extra</option><option value="second">Doble turno</option></select></label>
+    <label class="field" data-seg-time><span>Desde</span><input data-seg-start type="time" value="${safeText(segment.start)}"></label>
+    <label class="field" data-seg-time><span>Hasta</span><input data-seg-end type="time" value="${safeText(segment.end)}"></label>
+    <label class="field" data-extra-field><span>Horas extra (desde el fin del tramo anterior)</span><select data-extra-hours>${segment.kind==='extra' && !segment.extraHours && !segment.fresh ? '<option value="legacy">Conservar horario anterior</option>' : ''}${Array.from({length:12},(_,i)=>`<option value="${i+1}">${i+1} ${i===0?'hora':'horas'}</option>`).join('')}</select></label>
+    <label class="field" data-double-field><span>Turno ya cargado</span><select data-double-shift></select></label>
+    <span class="segment-duration" aria-live="polite"></span>
     <button type="button" class="mini-button delete-shift segment-remove" title="Quitar tramo" aria-label="Quitar tramo">×</button>`;
   row.querySelector('[data-seg-kind]').value = segment.kind || 'normal';
-  function renderDuration() {
-    const start = row.querySelector('[data-seg-start]').value, end = row.querySelector('[data-seg-end]').value;
-    const dur = start && end ? Math.round(durationHours(start,end) * 60) : 0;
-    row.querySelector('.segment-duration').textContent = dur ? `Duración: ${formatHours(dur)} (calculada automáticamente)` : 'Completá el horario';
-  }
-  row.querySelectorAll('[data-seg-start],[data-seg-end]').forEach((el) => el.addEventListener('input', renderDuration));
-  renderDuration();
-  row.querySelector('.segment-remove').addEventListener('click',()=>{if($('#segmentsContainer').children.length>1)row.remove();});
+  row.querySelector('[data-extra-hours]').value = String(segment.extraHours || (segment.kind==='extra'&&!segment.fresh?'legacy':1));
+  row.doubleChoice=segment.templateShiftId || (segment.kind==='second'&&!segment.fresh?'legacy':'');
+  row.querySelector('[data-double-shift]').addEventListener('change', (e)=>{row.doubleChoice=e.target.value; refreshSegmentPreview();});
+  row.querySelectorAll('[data-seg-start],[data-seg-end],[data-seg-kind],[data-extra-hours]').forEach((el) => el.addEventListener('input', refreshSegmentPreview));
+  row.querySelector('.segment-remove').addEventListener('click',()=>{if($('#segmentsContainer').children.length>1){row.remove();refreshSegmentPreview();}});
   return row;
 }
+function segmentStart(seg) { return (Math.max(0,Math.trunc(Number(seg?.dayOffset)||0))*1440) + timeMinutes(seg.start); }
+function segmentEnd(seg) { return segmentStart(seg)+Math.round(durationHours(seg.start,seg.end)*60); }
+function makeTimedSegment(kind, from, to, metadata={}) {
+  return {kind,start:minutesToTime(from),end:minutesToTime(to),dayOffset:Math.floor(from/1440),...metadata};
+}
+function refreshSegmentPreview() {
+  const dateISO=$('#eventDate').value;
+  const segments=[];
+  let error='';
+  const rows=$$('#segmentsContainer .segment-row');
+  rows.forEach((row,index)=>{
+    const kind=row.querySelector('[data-seg-kind]').value;
+    const extra=row.querySelector('[data-extra-hours]');
+    const double=row.querySelector('[data-double-shift]');
+    const start=row.querySelector('[data-seg-start]').value;
+    const end=row.querySelector('[data-seg-end]').value;
+    const prev=segments[segments.length-1];
+    const prior=row.priorSegment;
+    const original=kind===prior.kind && (kind==='extra'?extra.value==='legacy':kind==='second'&&row.doubleChoice==='legacy');
+    row.querySelectorAll('[data-seg-time]').forEach(el=>el.hidden=kind!=='normal');
+    row.querySelector('[data-extra-field]').hidden=kind!=='extra';
+    row.querySelector('[data-double-field]').hidden=kind!=='second';
+    let seg=null, issue='';
+    if(kind==='normal') {
+      if(!start||!end) issue='Completá Desde y Hasta.';
+      else seg={kind,start,end,dayOffset:0};
+    } else if(!prev) {
+      issue='Primero cargá la jornada base.';
+    } else if(kind==='extra'){
+      const n=Number(extra.value), from=segmentEnd(prev);
+      if(original) seg={...prior};
+      else if(Number.isInteger(n)&&n>=1&&n<=12) seg=makeTimedSegment(kind,from,from+n*60,{extraHours:n});
+      else issue='Elegí entre 1 y 12 horas extra.';
+    } else {
+      const base=segments[0];
+      const opts=data.shifts.filter(sh=>sh.id===row.doubleChoice || !(base && sh.start===base.start && sh.end===base.end));
+      double.replaceChildren(new Option(opts.length?'Elegí un turno':'No hay otro turno cargado',''));
+      if(prior.kind==='second'&&!prior.fresh) double.add(new Option('Conservar horario anterior','legacy'));
+      for(const sh of opts) double.add(new Option(`${sh.name} · ${sh.start}–${sh.end}`,sh.id));
+      if(!opts.some(sh=>sh.id===row.doubleChoice) && row.doubleChoice!=='legacy' && prior.kind==='second'&&!prior.fresh) row.doubleChoice='legacy';
+      double.value=row.doubleChoice;
+      const sh=opts.find(v=>v.id===row.doubleChoice);
+      if(sh) {
+        const prevEnd=segmentEnd(prev);
+        let from=timeMinutes(sh.start);
+        // Si el turno empieza después de medianoche y el anterior ya pasó de día,
+        // conservamos la fecha real en vez de volver a la fecha inicial.
+        if(from<segmentStart(prev) || (prevEnd>=1440 && from<prevEnd)) from+=1440;
+        const to=from+Math.round(durationHours(sh.start,sh.end)*60);
+        seg=makeTimedSegment(kind,from,to,{templateShiftId:sh.id});
+      } else if(row.doubleChoice==='legacy' && prior.kind==='second'&&!prior.fresh) seg={...prior};
+      else issue='Elegí uno de los otros turnos cargados.';
+    }
+    if(seg&&!original) {
+      const from=segmentStart(seg), to=segmentEnd(seg);
+      if(from>=2880 || to>2880) issue='El tramo supera el día siguiente; cargalo en su fecha correspondiente.';
+      else if(kind==='second' && prev && from<segmentEnd(prev)) issue='Ese doble turno se superpone con la jornada anterior.';
+      else if(segments.some(other=>from<segmentEnd(other)&&to>segmentStart(other))) issue='Este tramo se superpone con otro de la misma jornada.';
+    }
+    if(issue) error ||= `Tramo ${index+1}: ${issue}`;
+    if(seg&&!issue) segments.push(seg);
+    const stamp=seg ? `${seg.start}–${seg.end} · ${formatHours(segmentEnd(seg)-segmentStart(seg))}` : '';
+    const into=seg && segmentEnd(seg)>1440 && dateISO ? ` · continúa el ${formatLongDate(addDays(dateISO,1))}` : '';
+    const at=seg && segmentEnd(seg)===1440 && dateISO ? ' · termina a medianoche, sin horas al día siguiente' : '';
+    row.querySelector('.segment-duration').textContent=issue || stamp+into+at;
+  });
+  const nextMsg=$('#nextDayPreview');
+  const continuations=segments.filter(seg=>segmentEnd(seg)>1440);
+  nextMsg.textContent=continuations.length && dateISO ? `El ${formatLongDate(addDays(dateISO,1))} se mostrará la continuación. No se reemplazará la jornada ni el franco de ese día.` : '';
+  if(continuations.length && dateISO) {
+    const nextInfo=getDisplayInfo(addDays(dateISO,1));
+    const nextSegments=eventSegments(nextInfo.event,nextInfo.source);
+    if (continuations.some(c=>nextSegments.some(seg=>Math.max(1440,segmentStart(c))<1440+segmentEnd(seg)&&segmentEnd(c)>1440+segmentStart(seg)))) {
+      nextMsg.textContent += ' Atención: hay superposición con un turno del día siguiente.';
+    }
+  }
+  nextMsg.hidden=!nextMsg.textContent;
+  return {segments,error};
+}
+function continuationLabel(dateISO, info = getDisplayInfo(dateISO)) {
+  const previous=getDisplayInfo(addDays(dateISO,-1));
+  if(previous.received!==info.received) return ''; // No cruza calendarios distintos.
+  const overnight=eventSegments(previous.event,previous.source).filter(seg=>segmentEnd(seg)>1440);
+  const labels=[];
+  const extras=overnight.filter(seg=>seg.kind==='extra');
+  for(const seg of extras) labels.push(`Horas extra del día anterior: ${minutesToTime(Math.max(1440,segmentStart(seg)))}–${seg.end}`);
+  for(const seg of overnight.filter(seg=>seg.kind==='second')) labels.push(`Doble turno del día anterior: ${minutesToTime(Math.max(1440,segmentStart(seg)))}–${seg.end}`);
+  const regular=overnight.filter(seg=>!['extra','second'].includes(seg.kind) && segmentStart(seg)<1440);
+  if(regular.length && (info.event?.type!=='exit' || extras.length)) labels.unshift(`Salida ${regular.at(-1).end} del turno anterior`);
+  for(const seg of overnight.filter(seg=>seg.kind==='normal'&&segmentStart(seg)>=1440)) labels.push(`Tramo del día anterior: ${seg.start}–${seg.end}`);
+  return labels.join(' · ');
+}
 function fillSegmentEditor(segments) { const box=$('#segmentsContainer'); box.innerHTML=''; (segments?.length?segments:[{start:'08:00',end:'14:00',kind:'normal'}]).forEach((s)=>box.appendChild(renderSegmentRow(s))); }
-function updateEventTypeFields() { $('#eventShiftFields').classList.toggle('hidden',$('#eventType').value!=='work'); }
+function updateEventTypeFields() { $('#eventShiftFields').classList.toggle('hidden',$('#eventType').value!=='work'); if($('#eventType').value==='work') refreshSegmentPreview(); }
 function openEventDialog(dateISO=selectedDate) {
   dialogEditingDate=dateISO; const info=getDisplayInfo(dateISO); const current=info.event; const isManual=Object.prototype.hasOwnProperty.call(data.manualEntries,dateISO);
   if (current?.type === 'vacation') { openVacationDialog(dateISO); return; }
@@ -584,7 +727,7 @@ function openEventDialog(dateISO=selectedDate) {
   if(current?.type==='shift') { const s=shiftById(current.shiftId,info.source); if(s)segments=[{start:s.start,end:s.end,kind:'normal'}]; }
   else if(current?.type==='work') segments=current.segments||[];
   fillSegmentEditor(segments); updateEventTypeFields();
-  $('#autoExit').checked = true; // La salida al día siguiente se registra siempre que el horario cruza medianoche.
+  refreshSegmentPreview();
   $('#deleteManualButton').hidden=!isManual;
   $('#eventDialog').showModal();
 }
@@ -594,17 +737,13 @@ function submitEvent(event) {
   if (vacationAt(dateISO)) { showToast('Ese día está de vacaciones. Editá el período desde Vacaciones.'); return; }
   const type=$('#eventType').value; const entry={type,note:$('#eventNote').value.trim()};
   if(type==='work') {
-    entry.segments=$$('#segmentsContainer .segment-row').map((row)=>({start:row.querySelector('[data-seg-start]').value,end:row.querySelector('[data-seg-end]').value,kind:row.querySelector('[data-seg-kind]').value}));
-    if(!entry.segments.length || entry.segments.some((s)=>!s.start||!s.end)){showToast('Completá el horario de cada tramo.');return;}
-    if(entry.segments.some((s)=>durationHours(s.start,s.end)<=0 || durationHours(s.start,s.end)>24)){showToast('Revisá la duración de los tramos.');return;}
+    const draft=refreshSegmentPreview();
+    if(draft.error||!draft.segments.length){$('#nextDayPreview').textContent=draft.error||'Cargá una jornada.';$('#nextDayPreview').hidden=false;return;}
+    entry.segments=draft.segments;
   }
   if(type==='exit') { const shift=data.shifts[0]; if(shift)entry.shiftId=shift.id; if(!entry.note)entry.note='Salida de turno'; }
   const next=addDays(dateISO,1); if(data.manualEntries[next]?.autoGeneratedFrom===dateISO)delete data.manualEntries[next];
   data.manualEntries[dateISO]=entry;
-  if(type==='work') {
-    const last=entry.segments[entry.segments.length-1];
-    if(timeMinutes(last.end)<=timeMinutes(last.start))data.manualEntries[next]={type:'exit',note:`Salida ${last.end}`,autoGeneratedFrom:dateISO};
-  }
   selectedDate=dateISO; const d=dateFromISO(dateISO); visibleMonth=new Date(d.getFullYear(),d.getMonth(),1);
   closeEventDialog(); saveData(); renderCalendar(); showToast('Jornada guardada.');
 }
@@ -767,7 +906,13 @@ $('#cancelVacationDialog').addEventListener('click',closeVacationDialog);
 $('#deleteVacationButton').addEventListener('click',deleteVacation);
 $('#closeDialog').addEventListener('click',closeEventDialog);$('#cancelDialog').addEventListener('click',closeEventDialog);
 $('#eventForm').addEventListener('submit',submitEvent);$('#eventType').addEventListener('change',updateEventTypeFields);
-$('#addSegmentButton').addEventListener('click',()=>$('#segmentsContainer').appendChild(renderSegmentRow({start:'14:00',end:'18:00',kind:'extra'})));
+function addEnhancedSegment(kind) {
+  $('#segmentsContainer').appendChild(renderSegmentRow({start:'',end:'',kind,fresh:true}));
+  refreshSegmentPreview();
+}
+$('#addSegmentButton').addEventListener('click',()=>addEnhancedSegment('extra'));
+$('#addDoubleButton').addEventListener('click',()=>addEnhancedSegment('second'));
+$('#eventDate').addEventListener('change',refreshSegmentPreview);
 $('#deleteManualButton').addEventListener('click',deleteManualEntry);
 $('#saveDayNoteButton').addEventListener('click',saveDayNote);
 $('#dayNote').addEventListener('keydown',(e)=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter')saveDayNote();});
@@ -780,6 +925,9 @@ $$('input[name="scheduleMode"]').forEach((radio)=>radio.addEventListener('change
 $('#anchorFranco').addEventListener('change',()=>{data.settings.anchorFranco=$('#anchorFranco').value;refreshAll();});
 $('#firstShift').addEventListener('change',()=>{data.settings.firstShiftId=$('#firstShift').value;refreshAll();});
 $('#rotationDirection').addEventListener('change',()=>{data.settings.rotationDirection=$('#rotationDirection').value==='reverse'?'reverse':'forward';refreshAll();});
+$('#rotationPattern').addEventListener('change',()=>{data.settings.rotationPattern=$('#rotationPattern').value==='weekly'?'weekly':'legacy';refreshAll();});
+$('#fixedFrancoWeekday').addEventListener('change',()=>{data.settings.fixedFrancoWeekday=Number($('#fixedFrancoWeekday').value);refreshAll();});
+$('#weeklyFullFranco').addEventListener('change',()=>{data.settings.weeklyFullFranco=$('#weeklyFullFranco').value==='full';refreshAll();});
 $('#workDays').addEventListener('change',()=>{data.settings.workDays=Math.max(1,Math.min(31,Number($('#workDays').value)||5));refreshAll();});
 $('#restDays').addEventListener('change',()=>{data.settings.restDays=Math.max(0,Math.min(14,Number($('#restDays').value)||0));refreshAll();});
 ['nightStart','nightEnd'].forEach((id)=>$('#'+id).addEventListener('change',()=>{data.settings.hourRules=normalizeHourRules({...data.settings.hourRules,[id]:$('#'+id).value});saveData();renderCalendar();}));

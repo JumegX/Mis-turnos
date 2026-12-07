@@ -1,6 +1,13 @@
-# Mis Turnos · PWA v7.0
+# Mis Turnos · PWA v8.1
 
 Calendario general para organizar jornadas, turnos, francos y descansos. Preparado para GitHub Pages y PWABuilder.
+
+## Cambios de la versión 8.1
+
+- La rotación por ciclo se conserva. La opción semanal permite elegir cualquier día de franco fijo y si puede incluir la salida del turno anterior.
+- La salida de un turno no reemplaza la jornada manual ni el franco del día siguiente. Un cierre a las 00:00 no agrega un día de salida artificial.
+- Modificar jornada: horas extra de 1 a 12 con aviso y continuación al día siguiente; Doble turno reutiliza los turnos configurados.
+- Sigue en la misma URL de GitHub Pages, con el mismo identificador de PWA y almacenamiento local. No se requiere reinstalar las APK originales de PWABuilder.
 
 ## Cambios de la versión 7.0
 
@@ -23,7 +30,7 @@ Calendario general para organizar jornadas, turnos, francos y descansos. Prepara
 
 ## Publicación
 
-Subí el contenido de `GestionTurnosPWA` a la raíz del repositorio de GitHub Pages. Conservá `Icons` con I mayúscula. El service worker utiliza la caché `mis-turnos-v7`.
+Subí el contenido de `GestionTurnosPWA` a la raíz del repositorio de GitHub Pages. Conservá `Icons` con I mayúscula. El service worker utiliza la caché `mis-turnos-v8.1`.
 
 ## Vista previa local
 

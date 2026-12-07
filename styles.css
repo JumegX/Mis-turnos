@@ -165,3 +165,7 @@ body.dark-mode .vacation-day-info,body.dark-mode .vacation-return{border-color:#
 @media(max-width:700px){.summary-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.selected-panel-detail .selected-actions{max-width:none;width:100%}.vacation-date-fields{grid-template-columns:1fr}}
 
 .selected-actions button:disabled{opacity:.48;cursor:not-allowed;box-shadow:none}
+
+.segment-actions{display:flex;flex-wrap:wrap;gap:.5rem}
+.segment-row [hidden],#nextDayPreview[hidden]{display:none!important}
+.carry-note{white-space:normal;overflow-wrap:anywhere}

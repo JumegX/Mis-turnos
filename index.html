@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="Icons/icon-192.png">
   <link rel="apple-touch-icon" href="Icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=8.1">
   <title>Mis Turnos</title>
 </head>
 <body>
@@ -124,13 +124,21 @@
           <h3>3. Datos para calcular la rotación</h3>
           <p class="helper">Indicá un franco que tengas confirmado. La secuencia sigue el orden de los turnos que aparece en el apartado anterior; podés cambiar ese orden con las flechas de cada turno. No se ordenan automáticamente por horario. Elegí si el ciclo avanza en ese orden o en el sentido inverso.</p>
           <div class="form-grid two-cols">
-            <label class="field"><span>Fecha del franco de referencia</span><input id="anchorFranco" type="date"></label>
+            <label class="field"><span id="anchorFrancoLabel">Fecha del franco de referencia</span><input id="anchorFranco" type="date"></label>
             <label class="field"><span>Primer turno después de ese franco</span><select id="firstShift"></select></label>
             <label class="field"><span>Sentido de la rotación</span><select id="rotationDirection"><option value="forward">En el orden de la lista</option><option value="reverse">En sentido inverso</option></select></label>
-            <label class="field"><span>Días de trabajo por bloque</span><input id="workDays" type="number" min="1" max="31" inputmode="numeric"></label>
-            <label class="field"><span>Días de descanso antes del franco</span><input id="restDays" type="number" min="0" max="14" inputmode="numeric"></label>
+            <label class="field"><span>Tipo de rotación</span><select id="rotationPattern"><option value="legacy">Por ciclo, como hasta ahora</option><option value="weekly">Semanal con franco fijo</option></select></label>
+            <label class="field" id="legacyWorkDays"><span>Días de trabajo por bloque</span><input id="workDays" type="number" min="1" max="31" inputmode="numeric"></label>
+            <label class="field" id="legacyRestDays"><span>Días de descanso antes del franco</span><input id="restDays" type="number" min="0" max="14" inputmode="numeric"></label>
           </div>
-          <p class="info-callout"><strong>Turno nocturno:</strong> si el último turno termina al día siguiente (por ejemplo, 23:00–06:00), se marca la salida a las 06:00 y el franco queda ubicado después de esa salida. El día de salida no se cuenta como franco.</p>
+          <div id="weeklyControls" class="hidden">
+            <div class="form-grid two-cols">
+              <label class="field"><span>Día de franco fijo</span><select id="fixedFrancoWeekday"><option value="0">Domingo</option><option value="1">Lunes</option><option value="2">Martes</option><option value="3">Miércoles</option><option value="4">Jueves</option><option value="5">Viernes</option><option value="6">Sábado</option></select></label>
+              <label class="field"><span>Si el último turno nocturno termina en el franco</span><select id="weeklyFullFranco"><option value="allow-exit">Permitir la salida, sin iniciar turno en el franco</option><option value="full">Franco completo desde las 00:00</option></select></label>
+            </div>
+            <p class="info-callout">El ciclo empieza después del primer franco fijo en o después de la fecha de referencia. Cada bloque cambia de horario después de ese día fijo. Si elegís franco completo, la última noche del bloque se adelanta un día para evitar que termine en el franco.</p>
+          </div>
+          <p id="legacyRotationHelp" class="info-callout"><strong>Turno nocturno:</strong> si el último turno tiene horas después de las 00:00 (por ejemplo, 23:00–06:00), se marca la salida a las 06:00 y el franco queda ubicado después de esa salida. El día de salida no se cuenta como franco.</p>
         </section>
 
         <section class="settings-card hidden" id="fixedSettings">
@@ -218,22 +226,25 @@
     </main>
 
     <footer class="app-footer app-footer-expanded">
-      <div class="footer-branding"><strong>Mis Turnos · Versión 8.0</strong><span>Calendario personal y control de jornadas</span></div>
+      <div class="footer-branding"><strong>Mis Turnos · Versión 8.1</strong><span>Calendario personal y control de jornadas</span></div>
       <div class="footer-credit"><span>Desarrollado por Carlos Quinteros, con asistencia de ChatGPT.</span><span>Aplicación gratuita. Las donaciones son voluntarias y se agradecen como reconocimiento al trabajo de desarrollo.</span></div>
       <a class="soft-button donation-button" id="donationButton" href="https://cafecito.app/jumeg" target="_blank" rel="noopener noreferrer">♡ Invitar un Cafecito</a>
     </footer>
   </div>
 
-  <dialog id="eventDialog" class="event-dialog">
+  <dialog id="eventDialog" class="event-dialog" aria-labelledby="dialogTitle">
     <form id="eventForm" method="dialog">
       <div class="dialog-header"><div><p class="eyebrow">PLANIFICACIÓN DEL DÍA</p><h2 id="dialogTitle">Modificar jornada</h2></div><button class="icon-button close-dialog" id="closeDialog" type="button" aria-label="Cerrar">×</button></div>
       <label class="field"><span>Fecha</span><input id="eventDate" type="date" required></label>
       <label class="field"><span>Tipo de jornada</span><select id="eventType"><option value="work">Jornada de trabajo</option><option value="franco">Franco</option><option value="descanso">Descanso</option><option value="exit">Salida de turno nocturno</option></select></label>
       <div id="eventShiftFields" class="event-shift-fields">
-        <div class="segment-heading"><strong>Tramos de trabajo</strong><small>Las horas se calculan automáticamente según Desde y Hasta. También podés agregar horas extra o un segundo turno.</small></div>
+        <div class="segment-heading"><strong>Tramos de trabajo</strong><small>Cargá primero la jornada base. Las horas extra se suman desde el fin del tramo anterior.</small></div>
         <div id="segmentsContainer" class="segments-container"></div>
-        <button class="soft-button add-segment-button" id="addSegmentButton" type="button">＋ Agregar horas extra / segundo turno</button>
-        <label class="checkbox-field" hidden><input type="checkbox" id="autoExit" checked><span>Registrar siempre la salida al día siguiente cuando el último tramo cruza la medianoche.</span></label>
+        <div class="segment-actions">
+          <button class="soft-button add-segment-button" id="addSegmentButton" type="button">＋ Horas extra</button>
+          <button class="soft-button add-segment-button" id="addDoubleButton" type="button">＋ Doble turno</button>
+        </div>
+        <p id="nextDayPreview" class="selected-description" role="status" hidden></p>
       </div>
       <label class="field"><span>Aclaración breve (opcional)</span><input id="eventNote" type="text" maxlength="120" placeholder="Ej. Reemplazo, guardia, cobertura"></label>
       <div class="dialog-actions"><button class="text-button danger-text" id="deleteManualButton" type="button" hidden>Restablecer jornada</button><span class="dialog-spacer"></span><button class="soft-button" id="cancelDialog" type="button">Cancelar</button><button class="primary-button" type="submit">Guardar</button></div>
@@ -255,6 +266,6 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="app.js" defer></script>
+  <script src="app.js?v=8.1" defer></script>
 </body>
 </html>
